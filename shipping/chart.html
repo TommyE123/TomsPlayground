@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shipping Forecast</title>
+<style>
+  :root { --night: #0c1a24; --sea: #12283a; --line: #3d6076; --ink: #e9e2cf; --dim: #9fb2ba; --lamp: #f2b84b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--night); color: var(--ink); font: 18px/1.5 Georgia, "Times New Roman", serif; }
+  main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 40px; max-width: 1280px; margin: 0 auto; padding: 32px; }
+  svg { width: 100%; height: auto; display: block; position: sticky; top: 32px; border: 1px solid var(--line); background: var(--sea); }
+  h1 { font-size: 34px; font-weight: normal; line-height: 1.15; margin: 0 0 20px; }
+  button { font: inherit; color: var(--night); background: var(--lamp); border: 0; padding: 10px 20px; cursor: pointer; }
+  button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  #status { margin: 8px 0 20px; color: var(--dim); font-size: 15px; min-height: 1.5em; }
+  .item { padding: 10px 0 10px 16px; border-left: 3px solid transparent; }
+  .item h2 { font-size: 19px; margin: 0; }
+  .item p { margin: 0; color: var(--dim); overflow-wrap: anywhere; }
+  .item.on { border-color: var(--lamp); }
+  .item.on p { color: var(--ink); }
+  .cell { fill: transparent; stroke: var(--line); stroke-width: 1.5; transition: fill .8s; }
+  .cell.on { fill: #f2b84b40; }
+  .isobar { fill: none; stroke: var(--dim); stroke-width: 1.2; opacity: .4; }
+  .barb { fill: none; stroke: var(--ink); stroke-width: 2.2; stroke-linecap: round; }
+  .barb .flag { fill: var(--ink); }
+  svg text { fill: var(--ink); text-anchor: middle; font-size: 21px; paint-order: stroke; stroke: var(--sea); stroke-width: 5px; }
+  svg .low { fill: var(--lamp); font-size: 22px; }
+  @media (max-width: 820px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 24px; } svg { position: static; } }
+  @media (prefers-reduced-motion: reduce) { .cell { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <svg id="chart" viewBox="0 0 800 800" role="img" aria-label="Synoptic chart of the sea areas"></svg>
+  <section>
+    <h1 id="title"></h1>
+    <button id="play" type="button">Turn on the wireless</button>
+    <div id="status" role="status"></div>
+    <div id="bulletin"></div>
+  </section>
+</main>
+<script>
+const forecast = /*FORECAST*/null;
+const $ = id => document.getElementById(id);
+const SIZE = 800;
+
+// ---- Chart: a Voronoi sea, one cell per directory ----
+function draw() {
+  const svg = $('chart');
+  const add = (parent, tag, attrs, text) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const k in attrs) node.setAttribute(k, attrs[k]);
+    if (text !== undefined) node.textContent = text;
+    return parent.appendChild(node);
+  };
+  const n = forecast.Areas.length;
+  // A sunflower spiral spaces any number of areas evenly without storing a layout.
+  let sites = forecast.Areas.map((_, i) => {
+    const r = 370 * Math.sqrt((i + 0.5) / n), a = i * 2.39996 + 0.7;
+    return n === 1 ? [400, 400] : [400 + r * Math.cos(a), 400 + r * Math.sin(a)];
+  });
+  const cellOf = i => {
+    let poly = [[0, 0], [SIZE, 0], [SIZE, SIZE], [0, SIZE]];
+    sites.forEach((other, j) => {
+      if (i === j) return;
+      const [x, y] = sites[i], [ox, oy] = other;
+      const side = p => (p[0] - (x + ox) / 2) * (ox - x) + (p[1] - (y + oy) / 2) * (oy - y);
+      poly = poly.flatMap((p, k) => {
+        const q = poly[(k + 1) % poly.length], a = side(p), b = side(q), out = a <= 0 ? [p] : [];
+        if ((a < 0 && b > 0) || (a > 0 && b < 0)) {
+          const t = a / (a - b);
+          out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+        }
+        return out;
+      });
+    });
+    return poly;
+  };
+  const centroid = p => [0, 1].map(d => p.reduce((sum, v) => sum + v[d], 0) / p.length);
+  for (let pass = 0; pass < 4; pass++) sites = sites.map((_, i) => centroid(cellOf(i)));
+
+  const low = sites[Math.max(0, forecast.Areas.findIndex(a => a.Path === forecast.Centre))];
+  const isobars = add(svg, 'g', {});
+  forecast.Areas.forEach((area, i) => {
+    const cell = add(svg, 'polygon', { class: 'cell', points: cellOf(i).map(p => p.map(v => v.toFixed(1)).join()).join(' ') });
+    cell.dataset.path = area.Path;
+    add(cell, 'title', {}, `${area.Path}: ${area.Commits} commits, ${area.Churn} lines changed`);
+  });
+  for (let r = 60; r < 1000; r += 62) {
+    const points = Array.from({ length: 73 }, (_, k) => {
+      const a = k * Math.PI / 36, wobble = 1 + 0.09 * Math.sin(3 * a + r / 90) + 0.06 * Math.sin(2 * a - r / 140);
+      return `${(low[0] + r * wobble * 1.15 * Math.cos(a)).toFixed(1)},${(low[1] + r * wobble * Math.sin(a)).toFixed(1)}`;
+    });
+    add(isobars, 'polyline', { class: 'isobar', points: points.join(' ') });
+  }
+  const scale = Math.min(1, Math.sqrt(12 / n));
+  forecast.Areas.forEach((area, i) => {
+    const g = add(svg, 'g', { transform: `translate(${sites[i]}) scale(${scale})`, 'pointer-events': 'none' });
+    add(g, 'text', { y: 42 }, area.Name);
+    if (area.Path === forecast.Centre) add(g, 'text', { class: 'low', y: 68 }, `${area.Force > 2 ? 'Low' : 'High'} ${forecast.Pressure}`);
+    // Station model: the shaft points to where the wind comes from; a full feather is 10 knots.
+    const barb = add(g, 'g', { class: 'barb', transform: `translate(0 -4) rotate(${area.Direction ?? 0})` });
+    add(barb, 'circle', { r: 5 });
+    if (area.Force <= 2 || area.Direction === null) { add(barb, 'circle', { r: 10 }); return; }
+    let knots = Math.round([0, 2, 5, 9, 13, 19, 24, 30, 37, 44, 52, 60, 68][area.Force] / 5) * 5, y = -62;
+    add(barb, 'path', { d: `M0 -5V${y}` });
+    for (; knots >= 50; knots -= 50, y += 14) add(barb, 'path', { class: 'flag', d: `M0 ${y}L20 ${y}L0 ${y + 11}Z` });
+    for (; knots >= 10; knots -= 10, y += 9) add(barb, 'path', { d: `M0 ${y}L20 ${y - 7}` });
+    if (knots) add(barb, 'path', { d: `M0 ${y}L10 ${y - 3.5}` });
+  });
+}
+
+// ---- Bulletin ----
+const items = forecast.Bulletin.map((entry, i) => {
+  if (i === 0) { $('title').textContent = entry.Heading; document.title = entry.Heading; }
+  const div = document.createElement('div');
+  div.className = 'item';
+  const h = document.createElement('h2'), p = document.createElement('p');
+  h.textContent = i === 0 ? 'Good evening' : entry.Heading;
+  p.textContent = entry.Text;
+  div.append(h, p);
+  $('bulletin').append(div);
+  return div;
+});
+function highlight(index) {
+  items.forEach((el, i) => el.classList.toggle('on', i === index));
+  const paths = index < 0 ? [] : forecast.Bulletin[index].Areas;
+  document.querySelectorAll('.cell').forEach(c => c.classList.toggle('on', paths.includes(c.dataset.path)));
+  if (index >= 0) items[index].scrollIntoView({ block: 'nearest' });
+}
+
+// ---- Wireless: surf, a short original waltz, then the reading ----
+let audio = null, session = 0;
+function tuneIn() {
+  audio = new AudioContext();
+  const buffer = audio.createBuffer(1, audio.sampleRate * 4, audio.sampleRate), data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const surf = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
+  const swell = audio.createOscillator(), depth = audio.createGain();
+  surf.buffer = buffer; surf.loop = true;
+  filter.type = 'lowpass'; filter.frequency.value = 420;
+  gain.gain.value = 0.05; swell.frequency.value = 0.11; depth.gain.value = 0.03;
+  swell.connect(depth).connect(gain.gain);
+  surf.connect(filter).connect(gain).connect(audio.destination);
+  surf.start(); swell.start();
+
+  const note = (midi, beat, beats, level) => {
+    const t = audio.currentTime + 0.2 + beat * 0.42, end = t + beats * 0.42;
+    const osc = audio.createOscillator(), env = audio.createGain();
+    osc.type = 'triangle'; osc.frequency.value = 440 * 2 ** ((midi - 69) / 12);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(level, t + 0.06);
+    env.gain.linearRampToValueAtTime(0.0001, end + 0.25);
+    osc.connect(env).connect(audio.destination);
+    osc.start(t); osc.stop(end + 0.3);
+  };
+  const chords = [[48, 64, 67], [45, 60, 64], [41, 60, 65], [43, 59, 65], [48, 64, 67], [41, 57, 60], [43, 59, 62], [48, 60, 64]];
+  chords.forEach(([bass, a, b], bar) => {
+    note(bass, bar * 3, 1, 0.09);
+    for (const beat of [1, 2]) { note(a, bar * 3 + beat, 0.6, 0.035); note(b, bar * 3 + beat, 0.6, 0.035); }
+  });
+  [[79, 0, 2], [76, 2, 1], [72, 3, 3], [77, 6, 2], [81, 8, 1], [79, 9, 3], [76, 12, 1], [79, 13, 1], [84, 14, 1],
+    [81, 15, 3], [74, 18, 2], [71, 20, 1], [72, 21, 3]].forEach(([m, b, d]) => note(m, b, d, 0.075));
+  return 24 * 420 + 600;
+}
+// Read 4-digit times and pressures the way a radio announcer would.
+const spoken = text => text.replace(/\b0(\d)(\d\d)\b/g, 'oh $1 $2').replace(/\b(\d\d)(\d\d)(?= on )/g, '$1 $2').replace(/\b9(\d)(\d)\b/g, '9 $1 $2');
+const wait = ms => new Promise(done => setTimeout(done, ms));
+function say(text) {
+  if (!('speechSynthesis' in window) || !speechSynthesis.getVoices().length) return wait(1200 + text.length * 55);
+  return new Promise(done => {
+    const u = new SpeechSynthesisUtterance(spoken(text)), voices = speechSynthesis.getVoices();
+    u.lang = 'en-GB'; u.rate = 0.82; u.pitch = 0.9;
+    u.voice = voices.find(v => /en[-_]GB/i.test(v.lang)) ?? null;
+    u.onend = u.onerror = done;
+    say.current = u; // Chrome drops the end event if the utterance is garbage collected.
+    speechSynthesis.speak(u);
+  });
+}
+function switchOff(message = '') {
+  session++;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  audio?.close(); audio = null;
+  highlight(-1);
+  $('play').textContent = 'Turn on the wireless';
+  $('status').textContent = message;
+}
+$('play').onclick = async () => {
+  if (audio) return switchOff();
+  const mine = ++session;
+  $('play').textContent = 'Turn it off';
+  $('status').textContent = 'A short waltz while the kettle boils.';
+  await wait(tuneIn());
+  for (let i = 0; i < items.length; i++) {
+    if (mine !== session) return;
+    $('status').textContent = 'On air.';
+    highlight(i);
+    await say(`${forecast.Bulletin[i].Heading}. ${forecast.Bulletin[i].Text}`);
+    await wait(500);
+  }
+  if (mine === session) switchOff('That completes the Shipping Forecast. Good night, gentle committer.');
+};
+if ('speechSynthesis' in window) speechSynthesis.getVoices(); // Some browsers load voices lazily.
+draw();
+</script>
+</body>
+</html>
